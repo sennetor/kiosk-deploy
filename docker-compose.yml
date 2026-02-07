@@ -1,0 +1,113 @@
+services:
+  parakeet:
+    image: ${DOCKER_REGISTRY}/parakeet-asr:${PARAKEET_TAG:-latest}
+    container_name: kiosk-parakeet
+    ports: ["${ASR_PORT:-8080}:8080"]
+    volumes:
+      - parakeet-models:/root/.cache/torch
+      - parakeet-hf:/root/.cache/huggingface
+    environment:
+      - CUDA_VISIBLE_DEVICES=${ASR_CUDA_DEVICES:-0}
+      - HF_TOKEN=${HF_TOKEN:-}
+      - PARAKEET_MAX_SPEAKERS=${PARAKEET_MAX_SPEAKERS:-4}
+      - PARAKEET_LATENCY_MS=${PARAKEET_LATENCY_MS:-80}
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    restart: unless-stopped
+    networks: [kiosk]
+
+  xtts:
+    image: ${DOCKER_REGISTRY}/xtts-server:${XTTS_TAG:-latest}
+    container_name: kiosk-xtts
+    ports: ["${TTS_PORT:-8000}:8000"]
+    volumes: [xtts-models:/root/.local/share/tts]
+    environment:
+      - CUDA_VISIBLE_DEVICES=${TTS_CUDA_DEVICES:-0}
+      - COQUI_TOS_AGREED=1
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    restart: unless-stopped
+    networks: [kiosk]
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: kiosk-ollama
+    ports: ["${LLM_PORT:-11434}:11434"]
+    volumes: [ollama-data:/root/.ollama]
+    environment:
+      - CUDA_VISIBLE_DEVICES=${LLM_CUDA_DEVICES:-0}
+      - OLLAMA_HOST=0.0.0.0:11434
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:11434/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    networks: [kiosk]
+
+  sparky:
+    image: ${DOCKER_REGISTRY}/sparky:${SPARKY_TAG:-latest}
+    container_name: kiosk-sparky
+    ports:
+      - "${SPARKY_PORT:-443}:3000"
+    volumes:
+      - ./certs:/app/certs:ro
+      - sparky-data:/app/data
+    environment:
+      - ASR_URL=ws://parakeet:8080/ws/transcribe
+      - LLM_URL=http://ollama:11434
+      - TTS_URL=http://xtts:8000
+      - LLM_MODEL=${LLM_MODEL:-llama3.2:3b}
+      - TTS_VOICE_ID=${TTS_VOICE_ID:-4294c29f0413}
+      - HOST=0.0.0.0
+      - PORT=3000
+      - SSL_CERT=${SSL_CERT:-}
+      - SSL_KEY=${SSL_KEY:-}
+      - SYSTEM_PROMPT=${SYSTEM_PROMPT:-}
+      - MAX_HISTORY=${MAX_HISTORY:-20}
+      - KIOSK_PASSWORD=${KIOSK_PASSWORD:-}
+      - CONTACT_EMAIL=${CONTACT_EMAIL:-}
+    depends_on:
+      parakeet: {condition: service_healthy}
+      xtts: {condition: service_healthy}
+      ollama: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks: [kiosk]
+
+networks:
+  kiosk:
+    name: kiosk-network
+
+volumes:
+  parakeet-models:
+  parakeet-hf:
+  xtts-models:
+  ollama-data:
+  sparky-data:
